@@ -1,0 +1,293 @@
+from flask import Flask, request, send_file
+import yt_dlp
+import os
+import tempfile
+import re
+
+app = Flask(__name__)
+
+# HTML template (sama seperti sebelumnya)
+HTML = '''
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YouTube Music Downloader</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Arial', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            color: #333;
+        }
+        .container {
+            max-width: 600px;
+            margin: 50px auto;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            overflow: hidden;
+        }
+        .header {
+            background: linear-gradient(135deg, #ff6b6b 0%, #ee5a24 100%);
+            color: white;
+            padding: 30px 20px;
+            text-align: center;
+        }
+        .header h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+        }
+        .header p {
+            font-size: 1.1em;
+            opacity: 0.9;
+        }
+        .content {
+            padding: 30px;
+        }
+        .form-group {
+            margin-bottom: 20px;
+        }
+        input[type="text"] {
+            width: 100%;
+            padding: 15px;
+            border: 2px solid #ddd;
+            border-radius: 8px;
+            font-size: 16px;
+            transition: border-color 0.3s;
+        }
+        input[type="text"]:focus {
+            border-color: #667eea;
+            outline: none;
+        }
+        .btn {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            padding: 15px 30px;
+            font-size: 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            width: 100%;
+            font-weight: bold;
+            transition: transform 0.2s;
+        }
+        .btn:hover {
+            transform: translateY(-2px);
+        }
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+        }
+        .message {
+            padding: 15px;
+            margin: 20px 0;
+            border-radius: 8px;
+            text-align: center;
+        }
+        .error {
+            background: #ffebee;
+            color: #c62828;
+            border: 1px solid #f44336;
+        }
+        .success {
+            background: #e8f5e8;
+            color: #2e7d32;
+            border: 1px solid #4caf50;
+        }
+        .instructions {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            margin-top: 30px;
+        }
+        .instructions h3 {
+            margin-bottom: 15px;
+            color: #444;
+        }
+        .instructions ol {
+            padding-left: 20px;
+        }
+        .instructions li {
+            margin-bottom: 8px;
+        }
+        .footer {
+            text-align: center;
+            padding: 20px;
+            background: #f8f9fa;
+            color: #666;
+            border-top: 1px solid #eee;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🎵 YouTube Music Downloader</h1>
+            <p>Download lagu dari YouTube ke MP3</p>
+        </div>
+        
+        <div class="content">
+            <form method="POST" action="/download" onsubmit="document.getElementById('downloadBtn').disabled=true; document.getElementById('downloadBtn').innerText='Mengunduh...';">
+                <div class="form-group">
+                    <input type="text" name="url" placeholder="Masukkan URL YouTube di sini..." required>
+                </div>
+                <button type="submit" class="btn" id="downloadBtn">Download MP3</button>
+            </form>
+            
+            <div class="instructions">
+                <h3>📋 Cara Menggunakan:</h3>
+                <ol>
+                    <li>Buka YouTube dan copy URL video</li>
+                    <li>Paste URL di kolom di atas</li>
+                    <li>Klik tombol "Download MP3"</li>
+                    <li>Tunggu hingga file terdownload</li>
+                </ol>
+                
+                <h3>🌐 Contoh URL yang didukung:</h3>
+                <ul>
+                    <li>https://www.youtube.com/watch?v=...</li>
+                    <li>https://youtu.be/...</li>
+                    <li>https://www.youtube.com/watch?v=...&list=...</li>
+                </ul>
+            </div>
+        </div>
+        
+        <div class="footer">
+            <p>© 2023 YouTube Music Downloader - Untuk penggunaan pribadi</p>
+        </div>
+    </div>
+    
+    <script>
+        // Auto-focus pada input field
+        document.querySelector('input[name="url"]').focus();
+    </script>
+</body>
+</html>
+'''
+
+@app.route('/')
+def index():
+    return HTML
+
+@app.route('/download', methods=['POST'])
+def download():
+    url = request.form.get('url', '').strip()
+    
+    if not url:
+        return '''
+        <div class="message error">
+            Error: Harap masukkan URL YouTube!
+        </div>
+        <br>
+        <a href="/">← Kembali</a>
+        '''
+    
+    if not any(domain in url for domain in ['youtube.com', 'youtu.be']):
+        return '''
+        <div class="message error">
+            Error: URL harus dari YouTube (youtube.com atau youtu.be)!
+        </div>
+        <br>
+        <a href="/">← Kembali</a>
+        '''
+    
+    temp_dir = tempfile.mkdtemp()
+    try:
+        ydl_opts = {
+            'format': 'bestaudio/best',
+            'postprocessors': [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'mp3',
+                'preferredquality': '192',
+            }],
+            'outtmpl': os.path.join(temp_dir, '%(title)s.%(ext)s'),
+            'quiet': True,
+        }
+        
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            title = info.get('title', 'audio')
+            clean_title = re.sub(r'[<>:"/\\|?*]', '', title)
+            ydl.download([url])
+        
+        mp3_file = None
+        for file in os.listdir(temp_dir):
+            if file.endswith('.mp3'):
+                mp3_file = os.path.join(temp_dir, file)
+                break
+        
+        if not mp3_file:
+            return '''
+            <div class="message error">
+                Error: File MP3 tidak ditemukan!
+            </div>
+            <br>
+            <a href="/">← Kembali</a>
+            '''
+        
+        response = send_file(
+            mp3_file,
+            as_attachment=True,
+            download_name=f"{clean_title}.mp3",
+            mimetype="audio/mpeg"
+        )
+        
+        def cleanup():
+            try:
+                os.unlink(mp3_file)
+                os.rmdir(temp_dir)
+            except Exception as e:
+                print(f"Error deleting temp file: {e}")
+        
+        response.call_on_close(cleanup)
+        return response
+
+    except Exception as e:
+        try:
+            import shutil
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        except:
+            pass
+        return f'''
+        <div class="message error">
+            Error: {str(e)}
+        </div>
+        <br>
+        <a href="/">← Kembali</a>
+        '''
+
+if __name__ == '__main__':
+    print("🎵 YouTube Music Downloader")
+    print("=" * 40)
+    print("Pastikan FFmpeg sudah terinstall!")
+    print("Website berjalan di: http://localhost:5000")
+    print("=" * 40)
+    
+    try:
+        import yt_dlp
+        print("✓ yt-dlp: OK")
+    except ImportError:
+        print("✗ yt-dlp: Tidak terinstall. Jalankan: pip install yt-dlp")
+        exit(1)
+    
+    try:
+        import subprocess
+        result = subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True, timeout=5)
+        if result.returncode == 0:
+            print("✓ FFmpeg: OK")
+        else:
+            print("✗ FFmpeg: Tidak bekerja. Pastikan FFmpeg terinstall.")
+    except:
+        print("✗ FFmpeg: Tidak terdeteksi. Download dari: https://ffmpeg.org/download.html")
+    
+    print("=" * 40)
+    app.run(debug=True, host='0.0.0.0', port=5000)
